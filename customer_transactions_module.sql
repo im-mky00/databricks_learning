@@ -605,7 +605,7 @@ IF OBJECT_ID(N'dw.customer_loyalty', N'U') IS NULL
 CREATE TABLE dw.customer_loyalty (
     loyalty_id INT PRIMARY KEY IDENTITY(1,1),
     customer_key INT NOT NULL UNIQUE FOREIGN KEY REFERENCES dw.dim_customer(customer_key),
-    loyalty_tier NVARCHAR(50) NOT NULL DEFAULT 'BRONZE' CHECK (loyalty_tier IN (N'BRONZE', N'SILVER', N'GOLD', N'PLATINUM')),
+    loyalty_tier NVARCHAR(50) NOT NULL DEFAULT 'BRONZE',
     total_points INT DEFAULT 0 CHECK (total_points >= 0),
     redeemable_points INT DEFAULT 0 CHECK (redeemable_points >= 0),
     enrollment_date DATE NOT NULL,
@@ -634,16 +634,14 @@ BEGIN
     BEGIN TRY
         BEGIN TRANSACTION;
         
-        IF EXISTS (SELECT 1 FROM dw.customer_loyalty WITH (UPDLOCK, HOLDLOCK) WHERE customer_key = @CustomerKey)
+        IF EXISTS (SELECT 1 FROM dw.customer_loyalty WHERE customer_key = @CustomerKey)
         BEGIN
             RAISERROR('Customer is already enrolled in loyalty program.', 16, 1);
-            RETURN;
         END
         
         IF @LoyaltyTier NOT IN (N'BRONZE', N'SILVER', N'GOLD', N'PLATINUM')
         BEGIN
             RAISERROR('Invalid loyalty tier. Allowed values: BRONZE, SILVER, GOLD, PLATINUM.', 16, 1);
-            RETURN;
         END
         
         INSERT INTO dw.customer_loyalty (customer_key, loyalty_tier, enrollment_date, is_active, source_system)
@@ -675,13 +673,6 @@ BEGIN
         IF @PointsAwarded <= 0
         BEGIN
             RAISERROR('Points awarded must be positive.', 16, 1);
-            RETURN;
-        END
-        
-        IF @PointsAwarded > 1000000
-        BEGIN
-            RAISERROR('Points awarded exceed maximum allowed value (1000000).', 16, 1);
-            RETURN;
         END
         
         UPDATE dw.customer_loyalty
@@ -693,7 +684,6 @@ BEGIN
         IF @@ROWCOUNT = 0
         BEGIN
             RAISERROR('Customer not found or loyalty account is inactive.', 16, 1);
-            RETURN;
         END
         
         EXEC audit.usp_log_operation N'customer_loyalty', N'UPDATE', N'SUCCESS', @AffectedRows = 1, @SourceSystem = @SourceSystem;
