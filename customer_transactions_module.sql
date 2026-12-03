@@ -597,5 +597,107 @@ BEGIN
 END;
 GO
 
+-- =====================================================
+-- CUSTOMER LOYALTY PROGRAM MODULE
+-- =====================================================
+
+IF OBJECT_ID(N'dw.customer_loyalty', N'U') IS NULL
+CREATE TABLE dw.customer_loyalty (
+    loyalty_id INT PRIMARY KEY IDENTITY(1,1),
+    customer_key INT NOT NULL UNIQUE FOREIGN KEY REFERENCES dw.dim_customer(customer_key),
+    loyalty_tier NVARCHAR(50) NOT NULL DEFAULT 'BRONZE',
+    total_points INT DEFAULT 0 CHECK (total_points >= 0),
+    redeemable_points INT DEFAULT 0 CHECK (redeemable_points >= 0),
+    enrollment_date DATE NOT NULL,
+    last_activity_date DATETIME DEFAULT GETDATE(),
+    is_active BIT DEFAULT 1,
+    source_system NVARCHAR(100) NOT NULL
+);
+
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dw.customer_loyalty') AND name = N'idx_loyalty_tier')
+CREATE NONCLUSTERED INDEX idx_loyalty_tier ON dw.customer_loyalty(loyalty_tier, is_active);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dw.customer_loyalty') AND name = N'idx_loyalty_active')
+CREATE NONCLUSTERED INDEX idx_loyalty_active ON dw.customer_loyalty(is_active, last_activity_date);
+
+GO
+
+CREATE OR ALTER PROCEDURE dw.usp_enroll_customer_loyalty
+    @CustomerKey INT,
+    @LoyaltyTier NVARCHAR(50) = 'BRONZE',
+    @SourceSystem NVARCHAR(100)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        
+        IF EXISTS (SELECT 1 FROM dw.customer_loyalty WHERE customer_key = @CustomerKey)
+        BEGIN
+            RAISERROR('Customer is already enrolled in loyalty program.', 16, 1);
+        END
+        
+        IF @LoyaltyTier NOT IN (N'BRONZE', N'SILVER', N'GOLD', N'PLATINUM')
+        BEGIN
+            RAISERROR('Invalid loyalty tier. Allowed values: BRONZE, SILVER, GOLD, PLATINUM.', 16, 1);
+        END
+        
+        INSERT INTO dw.customer_loyalty (customer_key, loyalty_tier, enrollment_date, is_active, source_system)
+        VALUES (@CustomerKey, @LoyaltyTier, CAST(GETDATE() AS DATE), 1, @SourceSystem);
+        
+        EXEC audit.usp_log_operation N'customer_loyalty', N'INSERT', N'SUCCESS', @AffectedRows = 1, @SourceSystem = @SourceSystem;
+        
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        ROLLBACK TRANSACTION;
+        DECLARE @ErrorMessage NVARCHAR(MAX) = ERROR_MESSAGE();
+        EXEC audit.usp_log_operation N'customer_loyalty', N'INSERT', N'FAILED', @ErrorMessage = @ErrorMessage, @SourceSystem = @SourceSystem;
+        THROW;
+    END CATCH
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dw.usp_award_loyalty_points
+    @CustomerKey INT,
+    @PointsAwarded INT,
+    @SourceSystem NVARCHAR(100)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        
+        IF @PointsAwarded <= 0
+        BEGIN
+            RAISERROR('Points awarded must be positive.', 16, 1);
+        END
+        
+        UPDATE dw.customer_loyalty
+        SET total_points = total_points + @PointsAwarded,
+            redeemable_points = redeemable_points + @PointsAwarded,
+            last_activity_date = GETDATE()
+        WHERE customer_key = @CustomerKey AND is_active = 1;
+        
+        IF @@ROWCOUNT = 0
+        BEGIN
+            RAISERROR('Customer not found or loyalty account is inactive.', 16, 1);
+        END
+        
+        EXEC audit.usp_log_operation N'customer_loyalty', N'UPDATE', N'SUCCESS', @AffectedRows = 1, @SourceSystem = @SourceSystem;
+        
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        ROLLBACK TRANSACTION;
+        DECLARE @ErrorMessage NVARCHAR(MAX) = ERROR_MESSAGE();
+        EXEC audit.usp_log_operation N'customer_loyalty', N'UPDATE', N'FAILED', @ErrorMessage = @ErrorMessage, @SourceSystem = @SourceSystem;
+        THROW;
+    END CATCH
+END;
+GO
+
 COMMIT TRANSACTION;
 GO
